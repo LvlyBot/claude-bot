@@ -207,6 +207,16 @@ echo "$NOTIFICATIONS" | jq -c '.' | while IFS= read -r NOTIF; do
     review_requested)
       # Tagged as a reviewer (initial or re-request) — invoke the review-pr skill (PRs only)
       if [ "$SUBJECT_TYPE" = "PullRequest" ]; then
+        # Skip merged/closed PRs — prevents infinite review loops where the bot's
+        # own review updates the notification, causing re-processing on the next sweep
+        PR_STATE=$(gh pr view "$ITEM_NUMBER" --repo "$REPO" --json state --jq '.state' 2>/dev/null || echo "UNKNOWN")
+        if [ "$PR_STATE" != "OPEN" ]; then
+          echo "[$(date)] Skipping review_requested for ${PR_STATE} PR #${ITEM_NUMBER}" >> "$LOGFILE"
+          # Mark notification as read to prevent re-processing
+          gh api -X PATCH "/notifications/threads/${NOTIF_ID}" 2>/dev/null || true
+          rm -f "$CLAIM_FILE"
+          continue
+        fi
         (
           set +e
           PRIORITY=high "$SCRIPTS_DIR/run-claude.sh" "review-pr-${ITEM_NUMBER}" \
