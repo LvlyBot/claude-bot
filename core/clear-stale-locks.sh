@@ -231,10 +231,75 @@ if [ -n "$PROJECT_CHECKOUT" ] && [ -d "$PROJECT_CHECKOUT" ]; then
     done
     git worktree prune 2>/dev/null
   fi
+  # ── Clean up bot workspace worktrees whose branches are merged ──────────────
+  # Bot workspaces (general-pr, docs-audit, etc.) create worktrees that persist
+  # after their PRs are merged/closed. These accumulate and consume disk space.
+  MERGED_WT_COUNT=0
+  while IFS= read -r WT_LINE; do
+    [ -z "$WT_LINE" ] && continue
+    WT_PATH=$(echo "$WT_LINE" | awk '{print $1}')
+    WT_BRANCH=$(echo "$WT_LINE" | awk '{print $3}' | tr -d '[]')
+
+    [ "$WT_PATH" = "$PROJECT_CHECKOUT" ] && continue
+    case "$WT_PATH" in */.claude/worktrees/agent-*) continue ;; esac
+
+    WT_AGE_MIN=$(( ($(date +%s) - $(stat -c %Y "$WT_PATH" 2>/dev/null || echo "$(date +%s)")) / 60 ))
+    [ "$WT_AGE_MIN" -lt 120 ] && continue
+
+    SKIP=false
+    for LOCK in ${LOCK_PREFIX}-*.lock; do
+      [ -f "$LOCK" ] || continue
+      LOCK_PID=$(cat "$LOCK" 2>/dev/null)
+      if [ -n "$LOCK_PID" ] && kill -0 "$LOCK_PID" 2>/dev/null; then
+        SKIP=true
+        break
+      fi
+    done
+    [ "$SKIP" = "true" ] && continue
+
+    SHOULD_REMOVE=false
+    if git branch --merged "$DEFAULT_BRANCH" 2>/dev/null | grep -qw "$WT_BRANCH"; then
+      SHOULD_REMOVE=true
+    elif [ -n "$WT_BRANCH" ] && ! git rev-parse --verify "$WT_BRANCH" &>/dev/null; then
+      SHOULD_REMOVE=true
+    fi
+
+    if [ "$SHOULD_REMOVE" = "true" ]; then
+      git worktree remove "$WT_PATH" --force 2>/dev/null || rm -rf "$WT_PATH" 2>/dev/null
+      git branch -D "$WT_BRANCH" 2>/dev/null || true
+      MERGED_WT_COUNT=$((MERGED_WT_COUNT + 1))
+      echo "[$(date)] Removed merged worktree: $WT_PATH (branch: $WT_BRANCH, ${WT_AGE_MIN}m old)" >> "$LOGFILE"
+    fi
+  done < <(git worktree list 2>/dev/null)
+
+  [ "$MERGED_WT_COUNT" -gt 0 ] && echo "[$(date)] Cleaned $MERGED_WT_COUNT merged worktrees" >> "$LOGFILE"
+
+  # ── Clean up non-agent Claude worktrees older than 24 hours ────────────────
+  if [ -d "$CLAUDE_WT_DIR" ]; then
+    for WT_DIR in "$CLAUDE_WT_DIR"/*/; do
+      [ -d "$WT_DIR" ] || continue
+      case "$(basename "$WT_DIR")" in agent-*) continue ;; esac
+      WT_AGE_MIN=$(( ($(date +%s) - $(stat -c %Y "$WT_DIR" 2>/dev/null || echo "$(date +%s)")) / 60 ))
+      if [ "$WT_AGE_MIN" -gt 1440 ]; then
+        git worktree remove "$WT_DIR" --force 2>/dev/null || rm -rf "$WT_DIR" 2>/dev/null
+        echo "[$(date)] Removed stale named worktree: $(basename "$WT_DIR") (${WT_AGE_MIN}m old)" >> "$LOGFILE"
+      fi
+    done
+  fi
+
+  git worktree prune 2>/dev/null
+
   # Remove stale bot branches not in use by any worktree
   for BRANCH in $(git branch --list 'bot/*' 2>/dev/null | tr -d ' *'); do
     if ! git worktree list 2>/dev/null | grep -q "$BRANCH"; then
       git branch -D "$BRANCH" 2>/dev/null
+    fi
+  done
+
+  # Remove merged feature branches not in use by any worktree
+  for BRANCH in $(git branch --merged "$DEFAULT_BRANCH" 2>/dev/null | grep -E '^\s*(feat|fix|feature|chore)/' | tr -d ' *'); do
+    if ! git worktree list 2>/dev/null | grep -q "$BRANCH"; then
+      git branch -D "$BRANCH" 2>/dev/null || true
     fi
   done
 fi

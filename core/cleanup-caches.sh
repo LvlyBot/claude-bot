@@ -69,8 +69,31 @@ fi
 # git gc on the project repo (if configured)
 if [ -n "${PROJECT_CHECKOUT:-}" ] && [ -d "${PROJECT_CHECKOUT}/.git" ]; then
   cd "$PROJECT_CHECKOUT"
+  git worktree prune 2>/dev/null || true
   git gc --prune=now 2>/dev/null || true
   log "git gc completed on $PROJECT_CHECKOUT"
+fi
+
+# Slack image cache (downloaded by slack-get-images.mjs, not needed after triage)
+if [ -d /tmp/slack-images ]; then
+  BEFORE=$(du -sm /tmp/slack-images 2>/dev/null | awk '{print $1}' || echo 0)
+  find /tmp/slack-images -type f -mmin +120 -delete 2>/dev/null || true
+  find /tmp/slack-images -type d -empty -delete 2>/dev/null || true
+  AFTER=$(du -sm /tmp/slack-images 2>/dev/null | awk '{print $1}' || echo 0)
+  DELTA=$((BEFORE - AFTER))
+  [ "$DELTA" -gt 0 ] && FREED=$((FREED + DELTA))
+  log "slack image cache: freed ${DELTA}MB"
+fi
+
+# Claude Code session data (old conversation caches)
+if [ -d "$HOME/.claude" ]; then
+  BEFORE_CLAUDE=$(du -sm "$HOME/.claude" 2>/dev/null | awk '{print $1}' || echo 0)
+  find "$HOME/.claude" -name "*.jsonl" -mtime +7 -delete 2>/dev/null || true
+  find "$HOME/.claude" -name "*.json" -path "*/todos/*" -mtime +7 -delete 2>/dev/null || true
+  AFTER_CLAUDE=$(du -sm "$HOME/.claude" 2>/dev/null | awk '{print $1}' || echo 0)
+  DELTA=$((BEFORE_CLAUDE - AFTER_CLAUDE))
+  [ "$DELTA" -gt 0 ] && FREED=$((FREED + DELTA))
+  log "claude session cache: freed ${DELTA}MB"
 fi
 
 DISK_PCT=$(df / 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5); print $5}' || echo "?")
