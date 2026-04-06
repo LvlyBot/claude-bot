@@ -57,6 +57,7 @@ const CLAIMS_DIR = join(STATE_DIR, 'claims');
 const LOG_DIR = BOT_LOG_DIR;
 const SCRIPTS_DIR = join(BOT_HOME, 'scripts');
 const QUEUE_DIR = join(BOT_HOME, 'queue');
+const BOT_OPS_CHANNEL = process.env.BOT_OPS_CHANNEL_ID || '';
 
 // Health check: write last event timestamp so the watchdog can verify liveness
 const HEARTBEAT_FILE = join(STATE_DIR, 'socket-mode-heartbeat.txt');
@@ -346,7 +347,23 @@ function dispatchAgent(channel, ts, config, promptContent, provenance = {}, tKey
   child.on('exit', async (code) => {
     log(config.logName, `Agent for ${ts} (${mode}) exited with code ${code}`);
     await removeReaction(channel, ts, 'eyes');
-    await addReaction(channel, ts, 'white_check_mark');
+
+    if (code !== 0 && code !== null) {
+      await addReaction(channel, ts, 'x');
+      log(config.logName, `Agent dispatch failed for ${ts} (${mode}) with exit code ${code}`);
+      if (BOT_OPS_CHANNEL) {
+        try {
+          await slack.chat.postMessage({
+            channel: BOT_OPS_CHANNEL,
+            text: `⚠️ Agent dispatch failed in ${config.channelName || channel} (exit code ${code}). Message: ${ts}`,
+          });
+        } catch (err) {
+          log(config.logName, `Failed to alert #bot-ops: ${err.message}`);
+        }
+      }
+    } else {
+      await addReaction(channel, ts, 'white_check_mark');
+    }
 
     // Thread queue drain: when this agent finishes, dispatch the next
     // queued reply for the same thread (if any).
