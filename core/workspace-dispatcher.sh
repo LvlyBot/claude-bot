@@ -197,6 +197,12 @@ for FAILED_NUM in $FAILED_ISSUES; do
   fi
 done
 
+# ─── Clear stale gh CLI cache ─────────────────────────────────────────────────
+# gh issue list uses GraphQL with a 24h cache TTL. If a rate-limit error gets
+# cached, ALL subsequent gh issue list calls fail until the cache expires — even
+# after the rate limit resets. Clear the cache at the start of each cycle.
+rm -rf "${HOME}/.cache/gh" 2>/dev/null || true
+
 # ─── Fetch all open issues/PRs with bot:* labels ─────────────────────────────
 log "Scanning for bot:* labeled items..."
 
